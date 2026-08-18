@@ -288,11 +288,17 @@ public static class HostWindow
 
     public static void RequestDiscPath() => PopupManager.Open<DiscPickerPopup>();
 
-    public static void WaitForValidDisc() // wait for disc path to be valid before running it!!
-    {
-        if (_headless || _window == null) return;
+    public static void WaitForValidDisc() => WaitForValidDisc(null);
 
-        while (StartupNoticePopup.NeedsAck)
+    public static string WaitForValidDisc(string? cuePath) // wait for disc path to be valid before running it!!
+    {
+        if (Runtime.AutomationMode && string.IsNullOrWhiteSpace(cuePath))
+            throw new InvalidOperationException("Automation mode requires an explicit cue path.");
+
+        if (_headless || _window == null)
+            return ValidateDiscPath(cuePath ?? ConfigManager.Game.CdPath);
+
+        while (!Runtime.AutomationMode && StartupNoticePopup.NeedsAck)
         {
             try { _window.DoEvents(); } catch { }
             if (_window.IsClosing) { Runtime.Shutdown(); Environment.Exit(0); }
@@ -302,15 +308,29 @@ public static class HostWindow
 
         while (true)
         {
-            var path = ConfigManager.Game.CdPath;
-            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path) && Runtime.ValidateDisc(path) == null)
-                return;
+            var path = cuePath ?? ConfigManager.Game.CdPath;
+            var error = GetDiscValidationError(path);
+            if (error == null) return path;
+            if (Runtime.AutomationMode) throw new InvalidOperationException(error);
 
             try { _window.DoEvents(); } catch { }
             if (_window.IsClosing) { Runtime.Shutdown(); Environment.Exit(0); }
             InputManager.Poll();
             _window.DoRender();
         }
+    }
+
+    static string ValidateDiscPath(string path)
+    {
+        var error = GetDiscValidationError(path);
+        return error == null ? path : throw new InvalidOperationException(error);
+    }
+
+    static string? GetDiscValidationError(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "Disc path is required.";
+        if (!File.Exists(path)) return $"Disc file not found: {path}";
+        return Runtime.ValidateDisc(path);
     }
 
     static void OnLoad()

@@ -19,7 +19,9 @@ public static class Runtime
 
     public static RunMode Mode { get; private set; } = RunMode.Retail;
     public static void SetMode(RunMode mode) => Mode = mode; //devkit vs retail, devkits reads from sim and has more ram
+    public static bool AutomationMode { get; set; }
     public static string CdPath => Config.ConfigManager.Game.CdPath;
+    public static string? ActiveCdPath { get; private set; }
 
     public static Func<string, string?>? DiscValidator;
     public static string? ValidateDisc(string path)
@@ -65,7 +67,13 @@ public static class Runtime
         }
     }
 
-    public static void WaitForValidDisc() => HostWindow.WaitForValidDisc();
+    public static void WaitForValidDisc() => WaitForValidDisc(null);
+
+    public static string WaitForValidDisc(string? cuePath)
+    {
+        ActiveCdPath = null;
+        return ActiveCdPath = HostWindow.WaitForValidDisc(cuePath);
+    }
 
     public static string Title
     {
@@ -96,9 +104,24 @@ public static class Runtime
 
     static volatile bool _hardResetPending;
 
+    const int MainThreadActionCapacity = 32;
+    static readonly Queue<Action> _mainThreadActions = new(MainThreadActionCapacity);
+    static readonly object _mainThreadActionsLock = new();
+
     public static bool HardResetPending => _hardResetPending;
 
     public static void HardReset() => _hardResetPending = true;
+
+    public static bool TryEnqueueMainThreadAction(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_mainThreadActionsLock)
+        {
+            if (_mainThreadActions.Count >= MainThreadActionCapacity) return false;
+            _mainThreadActions.Enqueue(action);
+            return true;
+        }
+    }
 
     public static void Run(Action boot)
     {
@@ -119,6 +142,8 @@ public static class Runtime
 
     static void ResetForBoot()
     {
+        ClearMainThreadActions();
+        ActiveCdPath = null;
         Audio.Detach();
 
         Sdk.LibCd.Reset();
@@ -143,6 +168,8 @@ public static class Runtime
 
     public static void PresentFrame()
     {
+        DrainMainThreadActions();
+
         if (_hardResetPending)
         {
             _hardResetPending = false;
@@ -165,7 +192,34 @@ public static class Runtime
 
     public static void Shutdown()
     {
+        ClearMainThreadActions();
+        ActiveCdPath = null;
         Audio.Shutdown();
         HostWindow.Shutdown();
+    }
+
+    static void DrainMainThreadActions()
+    {
+        int count;
+        lock (_mainThreadActionsLock)
+            count = Math.Min(_mainThreadActions.Count, MainThreadActionCapacity);
+
+        for (int i = 0; i < count; i++)
+        {
+            Action action;
+            lock (_mainThreadActionsLock)
+            {
+                if (!_mainThreadActions.TryDequeue(out action!)) return;
+            }
+
+            try { action(); }
+            catch (Exception e) { Console.Error.WriteLine($"[Runtime] main-thread action failed: {e}"); }
+        }
+    }
+
+    static void ClearMainThreadActions()
+    {
+        lock (_mainThreadActionsLock)
+            _mainThreadActions.Clear();
     }
 }
