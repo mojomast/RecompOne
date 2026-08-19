@@ -22,6 +22,7 @@ public sealed class ModEntry
     internal List<(string Path, string Text)> Sources = [];
     internal AssemblyLoadContext? Alc;
     internal IMod[] Instances = [];
+    internal ModDiagnosticProvider? Diagnostics;
 
     public void DrawSettings()
     {
@@ -136,6 +137,31 @@ public static class ModLoader
     static ModEntry? Find(string id)
     {
         lock (_mods) return _mods.FirstOrDefault(m => string.Equals(m.Info.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static bool TryCaptureAutomationDiagnostics(string id, long automationFrame, out string diagnostics)
+    {
+        ModDiagnosticProvider? provider = Find(id) is { Loaded: true } mod ? mod.Diagnostics : null;
+        if (provider == null)
+        {
+            diagnostics = "";
+            return false;
+        }
+        diagnostics = provider.Capture(automationFrame);
+        return true;
+    }
+
+    public static bool TryResetAutomationDiagnostics(string id, string sessionId, int expectedGeneration,
+        out bool reset)
+    {
+        ModDiagnosticProvider? provider = Find(id) is { Loaded: true } mod ? mod.Diagnostics : null;
+        if (provider == null)
+        {
+            reset = false;
+            return false;
+        }
+        reset = provider.TryReset(sessionId, expectedGeneration);
+        return true;
     }
 
     static bool IsEnabled(string id) => RecompOne.Runtime.Runtime.View.GetBool($"mods.{id}.enabled", false);
@@ -333,6 +359,7 @@ public static class ModLoader
 
     static void LoadEntry(ModEntry mod)
     {
+        int initializedInstances = 0;
         try
         {
             if (mod.Loaded) return;
@@ -367,6 +394,7 @@ public static class ModLoader
             }
 
             var alc = new AssemblyLoadContext($"mod-{mod.Info.Id}-{Guid.NewGuid():N}", isCollectible: true);
+            mod.Alc = alc;
             Assembly asm;
             using (var ms = new MemoryStream(bytes)) asm = alc.LoadFromStream(ms);
 
@@ -374,14 +402,33 @@ public static class ModLoader
             mod.Instances = CreateInstances(mod.Info, asm);
             mod.HasSettings = mod.Instances.Any(OverridesDrawSettings);
             mod.LoadError = null;
-            mod.Alc = alc;
             mod.Loaded = true;
-            foreach (var inst in mod.Instances) inst.OnLoad();
+            foreach (var inst in mod.Instances)
+            {
+                initializedInstances++;
+                inst.OnLoad();
+            }
+            mod.Diagnostics = ModDiagnosticProvider.Discover(mod.Instances);
             Console.WriteLine($"[Mods] {mod.Info.Id} v{mod.Info.Version}: {mod.HookCount} hook(s)");
         }
         catch (Exception ex)
         {
             mod.LoadError = ex.Message;
+            mod.Diagnostics = null;
+            for (int i = initializedInstances - 1; i >= 0; i--)
+            {
+                try { mod.Instances[i].OnUnload(); }
+                catch { }
+            }
+            try { HookManager.RemoveMod(mod.Info); }
+            catch { }
+            mod.Instances = [];
+            mod.HookCount = 0;
+            mod.HasSettings = false;
+            mod.Loaded = false;
+            try { mod.Alc?.Unload(); }
+            catch { }
+            mod.Alc = null;
             Console.Error.WriteLine($"[Mods] failed to load {mod.Info.Id}: {ex.Message}");
         }
     }
@@ -399,6 +446,8 @@ public static class ModLoader
     {
         try
         {
+            // Drop delegates into the collectible assembly before any mod teardown can fail.
+            mod.Diagnostics = null;
             foreach (var inst in mod.Instances)
             {
                 try { inst.OnUnload(); }
