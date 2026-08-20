@@ -43,6 +43,7 @@ public static class HostWindow
     static float _dpiScale = 1f;
 
     public static float DpiScale => _dpiScale;
+    public static bool Headless => _headless;
 
     static unsafe float QueryDpiScale()
     {

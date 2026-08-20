@@ -70,7 +70,9 @@ public static class ConfigManager
         foreach (var p in panels)
             View.Panels[p.Name] = new PanelState { Open = p.IsOpen };
 
-        var imguiIni = ImGui.SaveIniSettingsToMemory();
+        var imguiIni = Host.HostWindow.Headless
+            ? _pendingImGuiIni ?? ""
+            : ImGui.SaveIniSettingsToMemory();
         var sb = new StringBuilder();
         sb.AppendLine("[RecompOne]");
         foreach (var (key, value) in View.Values)
